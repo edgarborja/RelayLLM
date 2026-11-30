@@ -23,6 +23,8 @@ export interface ConnectionState {
   limits?: Limits;
   batchMs?: number;
   serverName?: string;
+  /** This identity may manage the worker (admin page). */
+  admin?: boolean;
   error?: string;
 }
 
@@ -108,6 +110,7 @@ export class WorkerConnection {
           batchMs: info.streaming.batchMs,
           serverName: info.name,
         });
+        if (this.#state.admin === undefined) void this.#checkAdmin();
       } catch (e) {
         this.#set(errorToState(e));
       } finally {
@@ -115,6 +118,17 @@ export class WorkerConnection {
       }
     })();
     return this.#refreshing;
+  }
+
+  /** Older workers and non-admins answer with an error: no admin link then. */
+  async #checkAdmin(): Promise<void> {
+    try {
+      await this.client.admin("hello");
+      this.#set({ admin: true });
+    } catch (e) {
+      if (e instanceof RemoteError && (e.code === "no_response" || e.code === "publish_failed")) return; // ask again next time
+      this.#set({ admin: false });
+    }
   }
 
   async requestAccess(token?: string, label?: string): Promise<void> {

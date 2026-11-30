@@ -50,7 +50,11 @@ export const ConfigSchema = z.object({
       .array(z.object({ pubkey: hex64, label: z.string().max(64).optional(), requestedAt: z.number() }))
       .default([]),
     invites: z
-      .array(z.object({ hash: z.string(), expiresAt: z.number(), label: z.string().max(64).optional() }))
+      .array(z.object({ hash: z.string(), expiresAt: z.number(), label: z.string().max(64).optional(), createdAt: z.number().optional() }))
+      .default([]),
+    /** May manage this worker remotely (admin page). Added only with the CLI. */
+    admins: z
+      .array(z.object({ pubkey: hex64, label: z.string().max(64).optional(), addedAt: z.number() }))
       .default([]),
   }),
   limits: z

@@ -53,6 +53,7 @@ No firewall rules, port forwarding or public IP are needed. The worker only make
 | Who has access, and pending requests | `relayllm users` |
 | Approve a request | `relayllm users approve npub1…` |
 | Add / remove a user directly | `relayllm users add npub1… --label laptop` / `relayllm users remove npub1…` |
+| Let an npub manage the worker from the admin page | `relayllm admin add npub1… --label me` (see [admin.md](admin.md)) |
 | List models | `relayllm models` |
 | Expose / hide a model | `relayllm models enable <id>` / `relayllm models disable <id>` |
 | Model that discovery can't see | `relayllm models add <id>` |

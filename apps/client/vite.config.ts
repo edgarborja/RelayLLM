@@ -31,6 +31,12 @@ export default defineConfig({
   // Relative base: works at any GitHub Pages path (user.github.io/repo/).
   base: "./",
   plugins: [react(), csp()],
-  build: { target: "es2022", sourcemap: false, chunkSizeWarningLimit: 1200 },
+  build: {
+    target: "es2022",
+    sourcemap: false,
+    chunkSizeWarningLimit: 1200,
+    // The admin page is its own entry: none of its code is in the chat bundle.
+    rollupOptions: { input: { main: "index.html", admin: "admin/index.html" } },
+  },
   server: { port: 5173 },
 });

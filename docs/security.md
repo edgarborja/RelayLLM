@@ -27,6 +27,16 @@ The gateway is an inference gateway, not a proxy:
 * JSON schemas for structured output are size-, depth- and repetition-limited, may not reference anything outside themselves, and are the only part of a request passed to the engine beyond messages and generation parameters. The engine compiles them, so this is some added attack surface; `maxSchemaChars: 0` turns it off.
 * System prompts are ordinary model input. They may only lead the conversation and are size-capped (`limits.maxSystemPromptChars`). They can't change access, models, limits or the provider. The worker owner chooses how they're delivered to the engine. A prompt can still steer the model's answers, as any user message can, so it is not a security boundary for what the model *says*.
 
+## Remote administration
+
+* Admin requests are answered only for npubs added with `relayllm admin add` on the worker machine. There's no remote way to add an admin.
+* With no admins, the admin protocol is off. Strangers and chat users get `unauthorized`, with the same rate limits as other refused requests.
+* An admin can change users, invites, models, limits, monitoring and relays, stop requests, and restart the worker. Treat an admin key like the worker's own config file.
+* An admin can't change the engine URL, the API key, the worker key, or anything outside the config; there is no shell, file or model-management operation.
+* Every change is validated against the config schema and logged.
+* A leaked admin key is removed with `relayllm admin remove`. The worker key and users' pairings are unaffected.
+* The admin page uses the browser's chat identity. With a device identity, anyone who can use that browser profile can also administer the worker; prefer a password identity, or a separate browser profile, for an admin key.
+
 ## Metrics
 
 * `metrics.get` is answered only to users on the allowlist. Unknown users and anonymous public-mode users get `unauthorized`. A model must be one exposed to the caller.

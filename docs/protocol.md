@@ -106,6 +106,10 @@ Clients poll `metrics.get` every `monitoring.refreshSec` seconds only while
 their metrics panel is open. The worker never samples in the background, and it
 reuses a host sample for half the interval.
 
+## Administration
+
+`admin.request {op, args?}` → `admin.result {re, op, data}`. The worker answers only npubs its owner added with `relayllm admin add`; everyone else gets `server.error` `unauthorized`. Operations and their arguments are listed in [admin.md](admin.md) and `apps/worker/src/admin.ts`. Workers that predate administration answer `invalid_request`.
+
 ## Fragments (transport level)
 
 ```json

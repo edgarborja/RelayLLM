@@ -1,13 +1,15 @@
 import type { HostSampler } from "./host-metrics.ts";
 import { writeFileSync, renameSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { generateSecretKey } from "nostr-tools/pure";
 import { hexToBytes, bytesToHex } from "@noble/hashes/utils.js";
 import { LocalSigner, NostrEndpoint, RelayPool, ReplayGuard, normalizeRelayUrl, type RelayStatus } from "@relayllm/nostr-transport";
 import { createProvider, type ProviderAdapter, type ProviderHealth } from "@relayllm/provider-adapters";
-import { authorize } from "./access.ts";
+import { authorize, isAdmin } from "./access.ts";
+import { createAdmin } from "./admin.ts";
 import { configMtime, loadConfig, relayllmHome, saveConfig, statusPath, type Config } from "./config.ts";
-import { Gateway } from "./gateway.ts";
-import { createLogger, type Logger } from "./log.ts";
+import { AdminError, Gateway, SOFTWARE } from "./gateway.ts";
+import { createLogger, LogRing, type Logger } from "./log.ts";
 import { openSecretStore, SECRET_PROVIDER_KEY, SECRET_WORKER_KEY, type SecretStore } from "./secrets.ts";
 
 export function loadOrCreateIdentity(store: SecretStore, create = true): LocalSigner | null {
@@ -61,6 +63,13 @@ export interface StartOptions {
   pingIntervalMs?: number;
   /** Machine stats source (tests). */
   hostSampler?: HostSampler;
+  /** Recent log lines for the admin page (the logger should write into it). */
+  logRing?: LogRing;
+  /**
+   * Restart the process (admin page). Called after the reply is sent; without
+   * it, remote restart is refused.
+   */
+  restart?: () => void;
 }
 
 export async function startWorker(opts: StartOptions = {}): Promise<RunningWorker> {
@@ -106,17 +115,50 @@ export async function startWorker(opts: StartOptions = {}): Promise<RunningWorke
   };
   const reloadTimer = setInterval(reload, 2000);
 
+  const startedAt = Date.now();
+  let health: ProviderHealth = { ok: false, detail: "not checked yet" };
+  const ring = opts.logRing ?? new LogRing();
+
+  const mutateConfig = (fn: (c: Config) => void): Config => {
+    reload();
+    fn(cfg);
+    if (fileBacked) {
+      saveConfig(cfg, home);
+      mtime = configMtime(home);
+    }
+    return cfg;
+  };
+
+  const admin = createAdmin({
+    getConfig: () => cfg,
+    mutateConfig,
+    gateway: () => gateway,
+    provider,
+    pubkey: signer.pubkey,
+    software: SOFTWARE,
+    instance: randomBytes(6).toString("hex"),
+    startedAt,
+    runningRelays: relays,
+    relayStatus: () => pool.status(),
+    // A socket stuck "connecting" never times out by itself: start those over.
+    reconnectRelays: () => {
+      for (const r of pool.relays.values()) if (r.state !== "open") r.dropConnection();
+      pool.kick();
+    },
+    health: () => health,
+    log: ring,
+    restart: async () => {
+      if (!opts.restart) throw new AdminError("invalid_request", "This worker can't restart itself (it isn't running from \"relayllm start\").");
+      log.info("restart requested by admin");
+      setTimeout(opts.restart, 500);
+      return { how: "restarting" };
+    },
+  });
+
   const gateway = new Gateway({
     getConfig: () => cfg,
-    mutateConfig: (fn) => {
-      reload();
-      fn(cfg);
-      if (fileBacked) {
-        saveConfig(cfg, home);
-        mtime = configMtime(home);
-      }
-      return cfg;
-    },
+    mutateConfig,
+    admin,
     provider,
     log,
     hostSampler: opts.hostSampler,
@@ -131,12 +173,10 @@ export async function startWorker(opts: StartOptions = {}): Promise<RunningWorke
     onMessage: (m) => void gateway.handle(m).catch((e) => log.error("handler error", { error: (e as Error).message })),
     onDrop: (d) => log.debug("dropped event", { reason: d.reason }),
     // Only reassemble multi-event messages from senders allowed to send them.
-    acceptFragmentsFrom: (sender) => authorize(cfg, sender) !== "denied",
+    acceptFragmentsFrom: (sender) => authorize(cfg, sender) !== "denied" || isAdmin(cfg, sender),
   });
   endpoint.start();
 
-  const startedAt = Date.now();
-  let health: ProviderHealth = { ok: false, detail: "not checked yet" };
   const checkHealth = async () => {
     const prev = health.ok;
     health = await provider.health();

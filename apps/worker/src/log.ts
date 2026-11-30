@@ -28,11 +28,25 @@ function fmt(meta?: Record<string, unknown>): string {
   return parts.length ? ` ${parts.join(" ")}` : "";
 }
 
-export function createLogger(level: Level = (process.env.RELAYLLM_LOG as Level) || "info", out = console): Logger {
+/** Keeps the last `size` log lines in memory (for the admin page). */
+export class LogRing {
+  readonly #lines: string[] = [];
+  constructor(readonly size = 300) {}
+  push(line: string): void {
+    this.#lines.push(line);
+    if (this.#lines.length > this.size) this.#lines.shift();
+  }
+  tail(n: number): string[] {
+    return this.#lines.slice(-Math.max(0, n));
+  }
+}
+
+export function createLogger(level: Level = (process.env.RELAYLLM_LOG as Level) || "info", out = console, ring?: LogRing): Logger {
   const min = ORDER[level] ?? 20;
   const line = (l: Level, msg: string, meta?: Record<string, unknown>) => {
     if (ORDER[l] < min) return;
     const s = `${new Date().toISOString()} ${l.toUpperCase().padEnd(5)} ${msg}${fmt(meta)}`;
+    ring?.push(s);
     if (l === "error" || l === "warn") out.error(s);
     else out.log(s);
   };

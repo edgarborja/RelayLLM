@@ -1,5 +1,6 @@
 import { generateSecretKey } from "nostr-tools/pure";
 import {
+  type AdminOp,
   envelope,
   ERROR_TEXT,
   parseWorkerMessage,
@@ -283,6 +284,11 @@ export class WorkerClient {
   /** Read-only metrics: model metadata, and machine stats if `host` and the owner enabled them. */
   metrics(opts: { model?: string; host?: boolean } = {}) {
     return this.#request({ type: "metrics.get", model: opts.model, host: opts.host }, "metrics.result");
+  }
+
+  /** Worker administration (only answered for admin npubs). */
+  async admin(op: AdminOp, args?: Record<string, unknown>): Promise<unknown> {
+    return (await this.#request({ type: "admin.request", op, args }, "admin.result")).data;
   }
 
   async pair(token?: string, label?: string): Promise<"approved" | "pending" | "denied"> {

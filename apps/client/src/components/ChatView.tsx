@@ -6,13 +6,15 @@ import type { ConnectionState } from "../lib/connection.ts";
 import { describeTruncation, fmtDuration, type LiveGeneration } from "../lib/generation.ts";
 import { fmtInt } from "../lib/metrics.ts";
 import { CopyButton, Markdown } from "./Markdown.tsx";
-import { IconChevron, IconMenu, IconPlus, IconRefresh, IconSend, IconServer, IconSliders, IconStop } from "./icons.tsx";
+import { IconChevron, IconMenu, IconPlus, IconRefresh, IconSend, IconServer, IconSettings, IconSliders, IconStop } from "./icons.tsx";
 import { GenerationStatus } from "./Reasoning.tsx";
 
 export interface ChatViewProps {
   conversation: Conversation | null;
   workers: WorkerProfile[];
   worker: WorkerProfile | null;
+  /** Workers this identity may manage: their menu entry links to the admin page. */
+  adminWorkers: ReadonlySet<string>;
   conn: ConnectionState | null;
   model: string;
   userPubkey: string;
@@ -71,7 +73,10 @@ function StatusDot({ conn }: { conn: ConnectionState | null }) {
   );
 }
 
-function Selector<T extends { id: string; label: string }>({
+/** The admin page for a worker, next to this page. */
+export const adminHref = (workerPubkey: string) => `admin/?worker=${hexToNpub(workerPubkey)}`;
+
+function Selector<T extends { id: string; label: string; manage?: string }>({
   value,
   items,
   placeholder,
@@ -104,20 +109,31 @@ function Selector<T extends { id: string; label: string }>({
       </button>
       {open && (
         <div className="menu" role="listbox">
-          {items.map((i) => (
-            <button
-              key={i.id}
-              role="option"
-              aria-selected={i.id === value}
-              className={`menu-item ${i.id === value ? "active" : ""}`}
-              onClick={() => {
-                setOpen(false);
-                onChange(i.id);
-              }}
-            >
-              {i.label}
-            </button>
-          ))}
+          {items.map((i) => {
+            const option = (
+              <button
+                key={i.id}
+                role="option"
+                aria-selected={i.id === value}
+                className={`menu-item ${i.id === value ? "active" : ""}`}
+                onClick={() => {
+                  setOpen(false);
+                  onChange(i.id);
+                }}
+              >
+                {i.label}
+              </button>
+            );
+            if (!i.manage) return option;
+            return (
+              <div key={i.id} className="menu-row">
+                {option}
+                <a className="icon-btn small" href={i.manage} title={`Manage ${i.label}`} aria-label={`Manage ${i.label}`}>
+                  <IconSettings />
+                </a>
+              </div>
+            );
+          })}
           {items.length === 0 && <div className="menu-empty">Nothing available</div>}
           {extra && (
             <button
@@ -302,7 +318,7 @@ export function ChatView(p: ChatViewProps) {
           icon={<IconServer />}
           value={p.worker?.id ?? ""}
           placeholder="Add a worker"
-          items={p.workers.map((w) => ({ id: w.id, label: w.name }))}
+          items={p.workers.map((w) => ({ id: w.id, label: w.name, manage: p.adminWorkers.has(w.id) ? adminHref(w.id) : undefined }))}
           onChange={p.onSelectWorker}
           extra={{ label: "Add worker", onClick: p.onAddWorker }}
         />

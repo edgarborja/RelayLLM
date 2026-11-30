@@ -61,6 +61,8 @@ export function authorize(cfg: Config, pubkey: string): Authorization {
   return "denied";
 }
 
+export const isAdmin = (cfg: Config, pubkey: string): boolean => cfg.access.admins.some((a) => a.pubkey === pubkey);
+
 export const hashToken = (token: string): string => createHash("sha256").update(token).digest("hex");
 
 export function newInviteToken(): string {
@@ -71,7 +73,7 @@ export function newInviteToken(): string {
 export function createInvite(cfg: Config, ttlSec: number, label?: string, now = Date.now()): string {
   const token = newInviteToken();
   cfg.access.invites = cfg.access.invites.filter((i) => i.expiresAt > now);
-  cfg.access.invites.push({ hash: hashToken(token), expiresAt: now + ttlSec * 1000, label });
+  cfg.access.invites.push({ hash: hashToken(token), expiresAt: now + ttlSec * 1000, label, createdAt: now });
   return token;
 }
 

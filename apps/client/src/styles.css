@@ -564,6 +564,15 @@ a {
   color: var(--accent);
   font-weight: 600;
 }
+.menu-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.menu-row .menu-item {
+  flex: 1;
+  min-width: 0;
+}
 .menu-item.extra {
   border-top: 1px solid var(--border);
   border-radius: 0 0 8px 8px;

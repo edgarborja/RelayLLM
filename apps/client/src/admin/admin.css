@@ -1,0 +1,239 @@
+/* Worker admin page. Builds on the chat styles (tokens, buttons, cards). */
+.admin {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-side);
+}
+.admin-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+.admin-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.admin-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  overflow-x: auto;
+}
+.admin-tabs button {
+  border: none;
+  background: none;
+  padding: 10px 12px;
+  cursor: pointer;
+  color: var(--text-muted);
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.admin-tabs button.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+.admin-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  align-items: center;
+}
+.admin-body > * {
+  width: min(880px, 100%);
+}
+.admin-card {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: none;
+}
+.admin-card h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+.admin-card p {
+  margin: 0;
+}
+.admin-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+}
+.admin-table th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  padding: 4px 8px;
+}
+.admin-table td {
+  padding: 7px 8px;
+  border-top: 1px solid var(--border);
+  vertical-align: middle;
+}
+.admin-table td.actions {
+  text-align: right;
+  white-space: nowrap;
+}
+.admin-table td.actions .btn + .btn {
+  margin-left: 6px;
+}
+.admin-table input:not([type="checkbox"]) {
+  padding: 4px 8px;
+}
+.kv {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  margin: 0;
+}
+.kv dt {
+  color: var(--text-muted);
+}
+.kv dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.relay-dots {
+  display: inline-flex;
+  gap: 4px;
+}
+.relay-dots .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.relay-dots .dot.ok {
+  background: var(--ok);
+}
+.relay-dots .dot.bad {
+  background: var(--border-strong);
+}
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--text);
+  margin: 0;
+}
+.notice > button {
+  margin-left: auto;
+}
+.notice.error {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.warn-text {
+  color: var(--warn);
+}
+.badge {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  padding: 0 7px;
+}
+.pill.tiny {
+  font-size: 0.72rem;
+  padding: 1px 7px;
+  margin-left: 6px;
+}
+pre.cmd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-code);
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  overflow-x: auto;
+}
+pre.cmd.wrap {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+pre.log {
+  margin: 0;
+  max-height: 60vh;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-code);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.limits-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px 14px;
+}
+.field.grow {
+  flex: 1;
+  min-width: 220px;
+}
+.row.nowrap {
+  flex-wrap: nowrap;
+}
+input.num {
+  width: 72px;
+}
+input.check {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  accent-color: var(--accent);
+}
+.link-btn {
+  border: none;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+.link-btn:hover {
+  text-decoration: underline;
+}
+select {
+  font: inherit;
+  color: inherit;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+.invite-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+@media (max-width: 640px) {
+  .admin-table td.muted.small {
+    display: none;
+  }
+}

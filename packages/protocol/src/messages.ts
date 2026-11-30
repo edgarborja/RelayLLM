@@ -158,7 +158,52 @@ export const MetricsReq = z
   })
   .strict();
 
+/**
+ * Worker administration. Accepted only from npubs the worker owner promoted
+ * with `relayllm admin add`; everyone else gets `unauthorized`. `args` are
+ * validated per operation by the worker.
+ */
+export const ADMIN_OPS = [
+  "hello",
+  "status",
+  "config.get",
+  "models.list",
+  "log.tail",
+  "users.add",
+  "users.rename",
+  "users.remove",
+  "pending.approve",
+  "pending.deny",
+  "invites.create",
+  "invites.revoke",
+  "admins.remove",
+  "access.setMode",
+  "models.expose",
+  "models.hide",
+  "models.setReasoning",
+  "limits.set",
+  "monitoring.set",
+  "worker.rename",
+  "worker.setClientUrl",
+  "relays.set",
+  "relays.reconnect",
+  "requests.cancel",
+  "worker.restart",
+] as const;
+export const AdminOp = z.enum(ADMIN_OPS);
+export type AdminOp = z.infer<typeof AdminOp>;
+
+export const AdminReq = z
+  .object({
+    ...clientBase,
+    type: z.literal("admin.request"),
+    op: AdminOp,
+    args: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
+
 export const ClientMessage = z.discriminatedUnion("type", [
+  AdminReq,
   ServerInfoReq,
   ModelsListReq,
   ChatStartReq,
@@ -486,7 +531,19 @@ export const PairRes = z
   })
   .strict();
 
+/** Answer to admin.request. `data` depends on the operation. */
+export const AdminRes = z
+  .object({
+    ...base,
+    type: z.literal("admin.result"),
+    re: MessageId,
+    op: AdminOp,
+    data: z.unknown(),
+  })
+  .strict();
+
 export const WorkerMessage = z.discriminatedUnion("type", [
+  AdminRes,
   ServerInfoRes,
   ModelsListRes,
   ChatAck,

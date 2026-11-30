@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -34,7 +35,7 @@ import {
   updateConfig,
   type Config,
 } from "./config.ts";
-import { createLogger } from "./log.ts";
+import { createLogger, LogRing } from "./log.ts";
 import { KeychainStore, openSecretStore, SECRET_PROVIDER_KEY, SECRET_WORKER_KEY, type SecretStore } from "./secrets.ts";
 import { buildProvider, loadOrCreateIdentity, startWorker, type WorkerStatus } from "./worker.ts";
 
@@ -72,6 +73,12 @@ Users
   relayllm users approve <npub>       Approve a pending access request
   relayllm users remove <npub>
   relayllm access private|public      Set access mode (private is the default)
+
+Remote administration (admin page)
+  relayllm admin                      List admins
+  relayllm admin add <npub> [--label NAME]
+                                      Let this npub manage the worker from the admin page
+  relayllm admin remove <npub>
 
 Configuration
   relayllm relays [add|remove <url>]  List or change Nostr relays
@@ -370,8 +377,18 @@ async function cmdInit(args: string[]): Promise<void> {
 
 async function cmdStart(): Promise<void> {
   const cfg = loadConfig(home);
-  const log = createLogger();
-  const w = await startWorker({ home, log });
+  const ring = new LogRing();
+  const log = createLogger(undefined, console, ring);
+  let w: Awaited<ReturnType<typeof startWorker>>;
+  const restart = async () => {
+    await w.stop();
+    if (process.env.XPC_SERVICE_NAME === "org.relayllm.worker") process.exit(0); // launchd (KeepAlive) starts it again
+    if (process.env.INVOCATION_ID) process.exit(1); // systemd (Restart=on-failure)
+    // Started by hand: start a copy that keeps this one's output, then leave.
+    spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], { detached: true, stdio: "inherit", env: process.env }).unref();
+    process.exit(0);
+  };
+  w = await startWorker({ home, log, logRing: ring, restart: () => void restart() });
   out(`RelayLLM worker ${VERSION} running as ${hexToNpub(w.pubkey)}`);
   out(`Provider: ${cfg.provider.kind} at ${cfg.provider.baseUrl}`);
   out(`Exposed models: ${cfg.models.exposed.join(", ") || "(none — run 'relayllm models enable <id>')"}`);
@@ -593,6 +610,39 @@ async function cmdUsers(args: string[]): Promise<void> {
   } else fail(`unknown subcommand "${sub}"`);
 }
 
+async function cmdAdmin(args: string[]): Promise<void> {
+  const { values, positionals } = parseArgs({ args, options: { label: { type: "string" } }, allowPositionals: true });
+  const [sub, npub] = positionals;
+  if (!sub || sub === "list") {
+    const cfg = loadConfig(home);
+    if (!cfg.access.admins.length) out("No admins. Remote administration is off until you add one.");
+    else out(`Admins (${cfg.access.admins.length}):`);
+    for (const a of cfg.access.admins) out(`  ${hexToNpub(a.pubkey)}${a.label ? `  ${a.label}` : ""}`);
+    if (cfg.clientUrl) out(`\nAdmin page: ${new URL("admin/", cfg.clientUrl).href}`);
+    return;
+  }
+  if (!npub) fail(`usage: relayllm admin ${sub} <npub>`);
+  const hex = npubToHex(npub);
+  if (!hex) fail("invalid npub");
+  if (sub === "add") {
+    updateConfig((c) => {
+      const label = values.label ?? c.access.users.find((u) => u.pubkey === hex)?.label;
+      const existing = c.access.admins.find((a) => a.pubkey === hex);
+      if (existing) existing.label = label?.slice(0, 64);
+      else c.access.admins.push({ pubkey: hex, label: label?.slice(0, 64), addedAt: Date.now() });
+    }, home);
+    out(`${npub} can now manage this worker from the admin page. A running worker picks this up within a few seconds.`);
+    out("Anyone holding that npub's secret key can change users, invites, models, limits and relays, and restart the worker.");
+  } else if (sub === "remove") {
+    let removed = false;
+    updateConfig((c) => {
+      removed = c.access.admins.some((a) => a.pubkey === hex);
+      c.access.admins = c.access.admins.filter((a) => a.pubkey !== hex);
+    }, home);
+    out(removed ? `${npub} is no longer an admin.` : "That npub was not an admin.");
+  } else fail(`unknown subcommand "${sub}"`);
+}
+
 async function cmdAccess(args: string[]): Promise<void> {
   const mode = args[0];
   if (mode !== "private" && mode !== "public") {
@@ -800,6 +850,8 @@ async function main(): Promise<void> {
       return cmdUsers(args);
     case "access":
       return cmdAccess(args);
+    case "admin":
+      return cmdAdmin(args);
     case "relays":
       return cmdRelays(args);
     case "provider":

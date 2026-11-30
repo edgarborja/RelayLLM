@@ -212,6 +212,20 @@ function Main({
     return unsub;
   }, [worker, conns]);
 
+  // Workers this identity may manage (they get a gear in the worker menu).
+  const [adminIds, setAdminIds] = useState<ReadonlySet<string>>(() => new Set());
+  const isAdmin = connState?.admin;
+  useEffect(() => {
+    if (!worker || isAdmin === undefined) return;
+    setAdminIds((prev) => {
+      if (prev.has(worker.id) === isAdmin) return prev;
+      const next = new Set(prev);
+      if (isAdmin) next.add(worker.id);
+      else next.delete(worker.id);
+      return next;
+    });
+  }, [worker, isAdmin]);
+
   useEffect(() => {
     if (!worker || connState?.access !== "approved") return;
     const mine = orphans.current.filter((o) => o.workerId === worker.id);
@@ -546,6 +560,7 @@ function Main({
         conversation={conversation}
         workers={workers}
         worker={worker}
+        adminWorkers={adminIds}
         conn={connState}
         model={model}
         userPubkey={identity.stored.pubkey}

@@ -4,6 +4,7 @@ import {
   parseClientMessage,
   schemaProblem,
   SUPPORTED_VERSIONS,
+  type AdminOp,
   type ClientMessage,
   type ClientMessageOf,
   type CountSource,
@@ -17,7 +18,7 @@ import {
 } from "@relayllm/protocol";
 import { type ChatRequest, type InferenceEvent, type ProviderAdapter, type ProviderModel, type ReasoningSetting, type TokenUsage } from "@relayllm/provider-adapters";
 import { hexToNpub, type IncomingMessage } from "@relayllm/nostr-transport";
-import { addPending, authorize, DailyQuota, RateLimiter, redeemInvite, type Authorization } from "./access.ts";
+import { addPending, authorize, DailyQuota, isAdmin, RateLimiter, redeemInvite, type Authorization } from "./access.ts";
 import type { Config } from "./config.ts";
 import { sampleHost, type HostSampler } from "./host-metrics.ts";
 import type { Logger } from "./log.ts";
@@ -35,7 +36,33 @@ export interface GatewayDeps {
   now?: () => number;
   /** Machine stats source (injectable for tests). Only called on request, never polled. */
   hostSampler?: HostSampler;
+  /** Runs one admin operation for an admin sender. Absent: remote admin unavailable. */
+  admin?: (op: AdminOp, args: Record<string, unknown>, sender: string) => Promise<unknown>;
 }
+
+/** Thrown by admin handlers; the message is shown to the admin. */
+export class AdminError extends Error {
+  constructor(
+    readonly code: ErrorCode,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** A request being generated, as the admin page sees it. */
+export interface ActiveRequestInfo {
+  id: string;
+  user: string;
+  model: string;
+  elapsedMs: number;
+  state: GenerationState;
+  answerTokens: number;
+  reasoningTokens: number;
+}
+
+/** Admin operations that only read. Everything else is logged as a change. */
+const ADMIN_READS: ReadonlySet<AdminOp> = new Set(["hello", "status", "config.get", "models.list", "log.tail"]);
 
 interface StreamDelta {
   seq: number;
@@ -113,6 +140,7 @@ export class Gateway {
   readonly #cancelledEarly = new Map<string, number>();
   readonly #cancelReplyLimiter = new RateLimiter(60, 20);
   #hostCache: { at: number; value: Promise<HostMetrics | null> } | null = null;
+  readonly #adminLimiter = new RateLimiter(120, 30);
 
   constructor(deps: GatewayDeps) {
     this.#d = deps;
@@ -159,7 +187,7 @@ export class Gateway {
     if (!parsed.ok) {
       // Only tell known users why; strangers get silence (pairing aside).
       this.#d.log.debug("rejected message", { sender: short(msg.sender), reason: parsed.reason });
-      if (auth === "user" && parsed.code !== "expired") {
+      if ((auth === "user" || isAdmin(cfg, msg.sender)) && parsed.code !== "expired") {
         const replyTo = replyToOf(msg.payload) ?? msg.sender;
         await this.#error(replyTo, parsed.code, parsed.id);
       }
@@ -169,6 +197,7 @@ export class Gateway {
     const replyTo = m.replyTo ?? msg.sender;
 
     if (m.type === "pair.request") return this.#pair(msg.sender, replyTo, m, auth);
+    if (m.type === "admin.request") return this.#admin(msg.sender, replyTo, m, msg.size);
 
     if (auth === "denied") {
       this.#d.log.info("unauthorized request", { sender: short(msg.sender), type: m.type });
@@ -232,6 +261,69 @@ export class Gateway {
       case "chat.start":
         return this.#chat(msg.sender, replyTo, m);
     }
+  }
+
+  async #admin(sender: string, replyTo: string, m: ClientMessageOf<"admin.request">, size: number): Promise<void> {
+    const cfg = this.#d.getConfig();
+    const now = this.#now();
+    if (!this.#d.admin || !isAdmin(cfg, sender)) {
+      this.#d.log[authorize(cfg, sender) === "user" ? "debug" : "info"]("unauthorized admin request", { sender: short(sender), op: m.op });
+      if (this.#deniedLimiter.take(sender, now) === 0 && this.#deniedGlobal.take("*", now) === 0) {
+        await this.#error(replyTo, "unauthorized", m.id, { message: "This identity can't manage this worker." });
+      }
+      return;
+    }
+    const wait = this.#adminLimiter.take(sender, now);
+    if (wait > 0) return this.#error(replyTo, "rate_limited", m.id, { retryAfter: wait });
+    if (size > cfg.limits.maxRequestBytes) return this.#error(replyTo, "too_large", m.id);
+    let data: unknown;
+    try {
+      data = await this.#d.admin(m.op, m.args ?? {}, sender);
+    } catch (e) {
+      if (e instanceof AdminError) return this.#error(replyTo, e.code, m.id, { message: e.message.slice(0, 500) });
+      this.#d.log.error("admin operation failed", { op: m.op, error: (e as Error).message });
+      return this.#error(replyTo, "internal", m.id);
+    }
+    if (!ADMIN_READS.has(m.op)) {
+      const label = cfg.access.admins.find((a) => a.pubkey === sender)?.label;
+      this.#d.log.info(`admin ${m.op}`, { admin: label ?? short(sender) });
+    }
+    return this.#reply(replyTo, { type: "admin.result", re: m.id, op: m.op, data: data ?? null });
+  }
+
+  /** Requests still being generated (admin status). */
+  activeRequests(): ActiveRequestInfo[] {
+    const out: ActiveRequestInfo[] = [];
+    for (const s of this.#streams.values()) {
+      if (s.inferenceDone) continue;
+      out.push({
+        id: s.id,
+        user: s.sender,
+        model: s.model,
+        elapsedMs: Math.round(mono() - s.startedAt),
+        state: s.state,
+        answerTokens: estimateTokens(s.answerChars),
+        reasoningTokens: estimateTokens(s.reasoningChars),
+      });
+    }
+    return out;
+  }
+
+  /** Stop any user's request (admin). Returns false if it isn't running. */
+  stopRequest(id: string): boolean {
+    const s = this.#streams.get(id);
+    if (!s || s.inferenceDone || s.cancelReason) return false;
+    s.cancelReason = "cancelled";
+    s.controller.abort();
+    this.#d.log.info("chat cancelled by admin", { req: id.slice(0, 8) });
+    return true;
+  }
+
+  /** Stop every request from this user (they were removed). */
+  stopUser(pubkey: string): number {
+    let n = 0;
+    for (const s of this.#streams.values()) if (s.sender === pubkey && this.stopRequest(s.id)) n++;
+    return n;
   }
 
   async #metrics(replyTo: string, m: ClientMessageOf<"metrics.get">): Promise<void> {

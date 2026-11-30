@@ -41,7 +41,7 @@ function serveStatic(): Promise<Server> {
   const types: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
   const s = createServer((req, res) => {
     const path = normalize(decodeURIComponent((req.url ?? "/").split("?")[0]!)).replace(/^(\.\.[/\\])+/, "");
-    let file = join(DIST, path === "/" ? "index.html" : path);
+    let file = join(DIST, path.endsWith("/") ? `${path}index.html` : path);
     if (!file.startsWith(DIST) || !existsSync(file)) file = join(DIST, "index.html");
     res.writeHead(200, { "content-type": types[extname(file)] ?? "application/octet-stream" });
     res.end(readFileSync(file));
@@ -457,4 +457,46 @@ describe("static web client", () => {
     expect(errors).toEqual([]);
     await ctx.close();
   }, 90_000);
+  it("shows a gear for workers this identity administers, and the admin page manages users and invites", async () => {
+    const ctx = await browser.newContext();
+    const p = await ctx.newPage();
+    const errors: string[] = [];
+    p.on("pageerror", (e) => errors.push(e.message));
+    await p.goto(buildPairingUrl(baseUrl, { workerPubkey: worker.pubkey, relays: [relay.url], name: "Test Box", invite: createInvite(config, 600, "boss") }));
+    await p.getByPlaceholder("Message…").waitFor({ timeout: 15_000 });
+    const me = JSON.parse((await p.evaluate(() => localStorage.getItem("relayllm.identity.v1")))!).pubkey as string;
+
+    // Not an admin yet: no gear.
+    await p.locator(".selector-btn").first().click();
+    expect(await p.locator(".menu-row a").count()).toBe(0);
+
+    config.access.admins.push({ pubkey: me, label: "boss", addedAt: Date.now() });
+    await p.reload();
+    await p.getByPlaceholder("Message…").waitFor({ timeout: 15_000 });
+    await p.locator(".selector-btn").first().click();
+    const gear = p.getByRole("link", { name: "Manage Test Box" });
+    await gear.waitFor({ timeout: 10_000 });
+    await gear.click();
+
+    await p.waitForURL(/\/admin\/\?worker=npub1/);
+    await p.getByRole("tab", { name: "Users" }).click({ timeout: 15_000 });
+    await p.getByRole("button", { name: "boss" }).first().waitFor();
+    config.access.pending.push({ pubkey: "ab".repeat(32), label: "tablet", requestedAt: Date.now() });
+    await p.getByRole("tab", { name: "Invites" }).click();
+    await p.getByRole("tab", { name: "Users" }).click();
+    await p.getByRole("button", { name: "Approve" }).click();
+    await expect.poll(() => config.access.users.some((u) => u.pubkey === "ab".repeat(32)), { timeout: 10_000 }).toBe(true);
+
+    config.clientUrl = baseUrl;
+    await p.getByRole("tab", { name: "Invites" }).click();
+    await p.getByPlaceholder(/Who is it for/).fill("Zoe");
+    await p.getByRole("button", { name: "Create link" }).click();
+    await expect.poll(() => p.locator("pre.cmd").textContent().catch(() => ""), { timeout: 10_000 }).toMatch(/#invite=/);
+    expect(config.access.invites.at(-1)?.label).toBe("Zoe");
+
+    await p.getByRole("link", { name: "← Chat" }).click();
+    await p.getByPlaceholder("Message…").waitFor({ timeout: 15_000 });
+    expect(errors).toEqual([]);
+    await ctx.close();
+  }, 60_000);
 });
