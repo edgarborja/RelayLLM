@@ -108,6 +108,9 @@ export async function startWorker(opts: StartOptions = {}): Promise<RunningWorke
         cfg = loadConfig(home);
         mtime = m;
         log.info("configuration reloaded");
+        // Someone removed with the CLI stops receiving what they had running.
+        const gone = new Set(gateway.activeRequests().map((r) => r.user).filter((u) => authorize(cfg, u) === "denied"));
+        for (const u of gone) log.info("stopped requests of removed user", { stopped: gateway.stopUser(u) });
       } catch (e) {
         log.warn("config reload failed; keeping previous", { error: (e as Error).message });
       }
@@ -147,6 +150,7 @@ export async function startWorker(opts: StartOptions = {}): Promise<RunningWorke
     },
     health: () => health,
     log: ring,
+    audit: (message, fields) => log.warn(message, fields),
     restart: async () => {
       if (!opts.restart) throw new AdminError("invalid_request", "This worker can't restart itself (it isn't running from \"relayllm start\").");
       log.info("restart requested by admin");
@@ -174,6 +178,8 @@ export async function startWorker(opts: StartOptions = {}): Promise<RunningWorke
     onDrop: (d) => log.debug("dropped event", { reason: d.reason }),
     // Only reassemble multi-event messages from senders allowed to send them.
     acceptFragmentsFrom: (sender) => authorize(cfg, sender) !== "denied" || isAdmin(cfg, sender),
+    // Replays of their events stay blocked however many events strangers send.
+    isKnownSender: (sender) => authorize(cfg, sender) === "user" || isAdmin(cfg, sender),
   });
   endpoint.start();
 

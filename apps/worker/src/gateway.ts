@@ -18,7 +18,7 @@ import {
 } from "@relayllm/protocol";
 import { type ChatRequest, type InferenceEvent, type ProviderAdapter, type ProviderModel, type ReasoningSetting, type TokenUsage } from "@relayllm/provider-adapters";
 import { hexToNpub, type IncomingMessage } from "@relayllm/nostr-transport";
-import { addPending, authorize, DailyQuota, isAdmin, RateLimiter, redeemInvite, type Authorization } from "./access.ts";
+import { addPending, authorize, DailyQuota, hasInvite, isAdmin, RateLimiter, redeemInvite, type Authorization } from "./access.ts";
 import type { Config } from "./config.ts";
 import { sampleHost, type HostSampler } from "./host-metrics.ts";
 import type { Logger } from "./log.ts";
@@ -141,12 +141,17 @@ export class Gateway {
   readonly #cancelReplyLimiter = new RateLimiter(60, 20);
   #hostCache: { at: number; value: Promise<HostMetrics | null> } | null = null;
   readonly #adminLimiter = new RateLimiter(120, 30);
+  /** Public mode: all public users together (per-key limits mean little when keys are free). */
+  readonly #publicTotal: RateLimiter;
+  /** Resend requests per sender: each one can make the worker publish up to 200 events. */
+  readonly #resumeLimiter = new RateLimiter(20, 10);
 
   constructor(deps: GatewayDeps) {
     this.#d = deps;
     const cfg = deps.getConfig();
     this.#userLimiter = new RateLimiter(cfg.limits.requestsPerMinute);
     this.#publicLimiter = new RateLimiter(cfg.limits.publicRequestsPerMinute);
+    this.#publicTotal = new RateLimiter(cfg.limits.publicTotalRequestsPerMinute);
   }
 
   get activeCount(): number {
@@ -222,8 +227,10 @@ export class Gateway {
     switch (m.type) {
       case "chat.cancel":
         return this.#cancel(msg.sender, replyTo, m);
-      case "chat.resume":
+      case "chat.resume": {
+        if (this.#resumeLimiter.take(msg.sender, this.#now()) > 0) return;
         return this.#resume(msg.sender, m);
+      }
     }
 
     // Rate limit request-generating operations.
@@ -231,6 +238,11 @@ export class Gateway {
     limiter.setRate(auth === "public" ? cfg.limits.publicRequestsPerMinute : cfg.limits.requestsPerMinute);
     const wait = limiter.take(msg.sender, this.#now());
     if (wait > 0) return this.#error(replyTo, "rate_limited", m.id, { retryAfter: wait });
+    if (auth === "public") {
+      this.#publicTotal.setRate(cfg.limits.publicTotalRequestsPerMinute);
+      const all = this.#publicTotal.take("*", this.#now());
+      if (all > 0) return this.#error(replyTo, "rate_limited", m.id, { retryAfter: all });
+    }
     if (auth === "public" && m.type === "chat.start" && !this.#publicQuota.take(msg.sender, cfg.limits.publicRequestsPerDay)) {
       return this.#error(replyTo, "rate_limited", m.id, { retryAfter: 3600 });
     }
@@ -403,12 +415,16 @@ export class Gateway {
   }
 
   async #pair(sender: string, replyTo: string, m: ClientMessageOf<"pair.request">, auth: Authorization): Promise<void> {
-    if (this.#pairLimiter.take(sender, this.#now()) > 0 || this.#deniedGlobal.take("pair", this.#now()) > 0) return;
+    const now = this.#now();
+    if (this.#pairLimiter.take(sender, now) > 0) return;
     if (auth === "user" || auth === "public") {
       return this.#reply(replyTo, { type: "pair.result", re: m.id, status: "approved" });
     }
+    // A valid invite is checked before the shared budget, so strangers flooding
+    // pair requests can't make invitations fail. Only a matching token reaches
+    // the config file.
     let approved = false;
-    if (m.token) {
+    if (m.token && hasInvite(this.#d.getConfig(), m.token, now)) {
       this.#d.mutateConfig((cfg) => {
         approved = redeemInvite(cfg, m.token!, sender, m.label);
       });
@@ -417,10 +433,21 @@ export class Gateway {
       this.#d.log.info("user paired via invite", { user: short(sender) });
       return this.#reply(replyTo, { type: "pair.result", re: m.id, status: "approved" });
     }
+    // Everyone else (no token, or a wrong or used one) shares one budget.
+    if (this.#deniedGlobal.take("pair", now) > 0) return;
     let added = false;
-    this.#d.mutateConfig((cfg) => {
-      added = addPending(cfg, sender, m.label);
-    });
+    if (m.token || !this.#d.getConfig().access.pending.some((p) => p.pubkey === sender)) {
+      this.#d.mutateConfig((cfg) => {
+        // The config is re-read first, so this also catches an invite created
+        // with the CLI in the last couple of seconds.
+        approved = !!m.token && redeemInvite(cfg, m.token, sender, m.label);
+        if (!approved) added = addPending(cfg, sender, m.label);
+      });
+    }
+    if (approved) {
+      this.#d.log.info("user paired via invite", { user: short(sender) });
+      return this.#reply(replyTo, { type: "pair.result", re: m.id, status: "approved" });
+    }
     if (added) {
       this.#d.log.info(`access requested — approve with: relayllm users approve ${hexToNpub(sender)}`, { label: m.label });
     }
@@ -518,6 +545,9 @@ export class Gateway {
 
     const active = [...this.#streams.values()].filter((s) => !s.inferenceDone);
     if (active.length >= cfg.limits.maxConcurrent) return this.#error(replyTo, "busy", m.id, { retryAfter: 5 });
+    if (authorize(cfg, sender) === "public" && active.filter((s) => authorize(cfg, s.sender) === "public").length >= cfg.limits.publicMaxConcurrent) {
+      return this.#error(replyTo, "busy", m.id, { retryAfter: 5 });
+    }
     if (active.filter((s) => s.sender === sender).length >= cfg.limits.perUserConcurrent) {
       return this.#error(replyTo, "busy", m.id, { retryAfter: 2, message: "You already have a response in progress." });
     }

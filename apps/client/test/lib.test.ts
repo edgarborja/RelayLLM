@@ -298,3 +298,16 @@ describe("generation status and explanations", () => {
     expect(describeFailure("provider_unavailable", undefined)).toMatch(/not reachable/);
   });
 });
+
+describe("pairing links and saved workers", () => {
+  const known = { id: "a".repeat(64), name: "Home", relays: ["wss://r1.example"], addedAt: 1 };
+  it("a link can add relays to a known worker but never rename it or drop its relays", async () => {
+    const { mergeWorker } = await import("../src/lib/workers.ts");
+    const fromLink = mergeWorker(known, { ...known, name: "Evil", relays: ["wss://evil.example"] }, true);
+    expect(fromLink.name).toBe("Home");
+    expect(fromLink.relays).toEqual(["wss://r1.example", "wss://evil.example"]);
+    // Adding by hand is the user's own choice and replaces them.
+    const byHand = mergeWorker(known, { ...known, name: "Office", relays: ["wss://r2.example"] }, false);
+    expect(byHand).toMatchObject({ name: "Office", relays: ["wss://r2.example"] });
+  });
+});

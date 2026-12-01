@@ -734,6 +734,8 @@ const LIMIT_FIELDS: { key: string; label: string; unit?: string }[] = [
   { key: "requestsPerMinute", label: "Requests per minute (per user)" },
   { key: "publicRequestsPerMinute", label: "Public: per minute" },
   { key: "publicRequestsPerDay", label: "Public: per day" },
+  { key: "publicTotalRequestsPerMinute", label: "Public: per minute, all together" },
+  { key: "publicMaxConcurrent", label: "Public: requests at once, all together" },
   { key: "maxMessages", label: "Messages per conversation" },
   { key: "maxRequestBytes", label: "Largest request", unit: "bytes" },
   { key: "maxResponseChars", label: "Longest answer", unit: "chars" },

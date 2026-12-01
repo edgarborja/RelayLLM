@@ -7,6 +7,16 @@ import { IconTrash, IconX } from "./icons.tsx";
 
 export const DEFAULT_RELAYS = [...SHARED_RELAYS];
 
+/**
+ * Read a pairing link. Its relays must be wss://, except while the page itself
+ * runs on this machine (development): a ws:// relay is a plain HTTP request
+ * the browser would make to any address a link names.
+ */
+export function pairingFromLink(url: string): PairingInfo | null {
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+  return parsePairingUrl(url, { allowInsecureRelays: local });
+}
+
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -25,10 +35,13 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
 
 export function AddWorkerDialog({
   initial,
+  fromLink,
   onAdd,
   onClose,
 }: {
   initial?: PairingInfo;
+  /** Opened by a link to a worker this browser doesn't know yet. */
+  fromLink?: boolean;
   onAdd: (profile: WorkerProfile, invite?: string) => void;
   onClose: () => void;
 }) {
@@ -42,7 +55,7 @@ export function AddWorkerDialog({
   const onInput = (v: string) => {
     setInput(v);
     if (/^https?:\/\//.test(v.trim())) {
-      const p = parsePairingUrl(v.trim());
+      const p = pairingFromLink(v.trim());
       if (p) {
         setInput(hexToNpub(p.workerPubkey));
         if (p.relays.length) setRelays(p.relays.join("\n"));
@@ -68,6 +81,12 @@ export function AddWorkerDialog({
   return (
     <Modal title="Add a worker" onClose={onClose}>
       <form onSubmit={submit} className="stack">
+        {fromLink && (
+          <p className="small">
+            A link wants to add a new worker. Only add it if the link came from that worker's owner: whoever runs a worker can read
+            everything you send to it.
+          </p>
+        )}
         <label className="field">
           <span>Worker npub or pairing link</span>
           <input autoFocus spellCheck={false} value={input} onChange={(e) => onInput(e.target.value)} placeholder="npub1… or https://…?worker=npub1…" />

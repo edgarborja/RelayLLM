@@ -18,6 +18,7 @@ import {
   WRAP_KIND,
   wrapInner,
   normalizeRelayUrl,
+  isPrivateHost,
 } from "../src/index.ts";
 
 const alice = new LocalSigner(generateSecretKey());
@@ -129,6 +130,17 @@ describe("ReplayGuard", () => {
     expect(g.check("old", now - 10, now)).toBe("stale");
     expect(g.check("new", now - 1, now)).toBe("ok");
   });
+
+  it("keeps known senders' ids however many events strangers send", () => {
+    const now = 1_000_000;
+    const g = new ReplayGuard({ maxEntries: 100 });
+    expect(g.check("admin-op", now, now, true)).toBe("ok");
+    expect(g.check("stranger", now, now)).toBe("ok");
+    for (let i = 0; i < 1000; i++) g.check(`flood${i}`, now, now);
+    expect(g.check("admin-op", now, now + 60)).toBe("replay");
+    // Strangers' own ids are what gets evicted.
+    expect(g.check("stranger", now, now + 60)).toBe("ok");
+  });
 });
 
 describe("fragmentation", () => {
@@ -169,6 +181,19 @@ describe("fragmentation", () => {
     expect(r.add("s", frag("b".repeat(16), 0, 2, "x"))).toEqual({ status: "partial" });
     expect(r.add("s", frag("c".repeat(16), 0, 2, "x"))).toMatchObject({ status: "rejected", reason: "too many pending" });
     expect(r.add("t", frag("d".repeat(16), 0, 2, "x".repeat(101)))).toMatchObject({ status: "rejected", reason: "message too large" });
+  });
+
+  it("bounds what all senders together can make it hold", () => {
+    const r = new Reassembler({ maxPending: 10, maxPendingBytes: 1000 });
+    const frag = (fid: string, data: string) => ({ type: "frag" as const, fid, i: 0, n: 64, sha256: "0".repeat(64), data });
+    for (let i = 0; i < 10; i++) expect(r.add(`s${i}`, frag("a".repeat(16), "x")).status).toBe("partial");
+    expect(r.add("late", frag("a".repeat(16), "x"))).toMatchObject({ status: "rejected", reason: "reassembly table full" });
+    expect(r.pendingCount).toBe(10);
+
+    const b = new Reassembler({ maxPendingBytes: 1000 });
+    expect(b.add("s1", frag("b".repeat(16), "x".repeat(900))).status).toBe("partial");
+    expect(b.add("s2", frag("b".repeat(16), "x".repeat(200)))).toMatchObject({ status: "rejected", reason: "reassembly table full" });
+    expect(b.pendingBytes).toBe(900);
   });
 
   it("expires incomplete messages", () => {
@@ -226,6 +251,18 @@ describe("pairing URLs", () => {
     expect(p.relays).toEqual(["wss://ok.example"]);
     expect(p.invite).toBeUndefined();
     expect(normalizeRelayUrl("relay.example")).toBe("wss://relay.example");
+  });
+
+  it("drops ws:// relays from links unless asked, and spots private hosts", () => {
+    const url = `https://x/?worker=${worker.pubkey}&relay=ws://192.168.1.1/cgi-bin/reset?x=1&relay=wss://ok.example`;
+    expect(parsePairingUrl(url)!.relays).toEqual(["wss://ok.example"]);
+    expect(parsePairingUrl(url, { allowInsecureRelays: true })!.relays).toHaveLength(2);
+    for (const h of ["localhost", "127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.0.10", "169.254.169.254", "100.64.0.1", "[::1]", "[fd00::1]", "printer.local", "nas", "0.0.0.0"]) {
+      expect(isPrivateHost(h), h).toBe(true);
+    }
+    for (const h of ["relay.damus.io", "8.8.8.8", "172.32.0.1", "[2606:4700::1]"]) expect(isPrivateHost(h), h).toBe(false);
+    // new URL() normalizes odd IPv4 spellings before the check.
+    expect(isPrivateHost(new URL("wss://0x7f.1/").hostname)).toBe(true);
   });
 
   it("leaves out the default relays, which readers then assume", () => {

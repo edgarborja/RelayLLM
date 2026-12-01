@@ -57,28 +57,35 @@ export const ConfigSchema = z.object({
       .array(z.object({ pubkey: hex64, label: z.string().max(64).optional(), addedAt: z.number() }))
       .default([]),
   }),
+  // Upper bounds keep values sane whoever writes them (file, CLI or admin page).
+  // Timers above ~24.8 days overflow in Node and fire at once.
   limits: z
     .object({
-      maxConcurrent: z.number().int().min(1).default(2),
-      perUserConcurrent: z.number().int().min(1).default(1),
-      requestsPerMinute: z.number().int().min(1).default(20),
-      publicRequestsPerMinute: z.number().int().min(1).default(4),
-      publicRequestsPerDay: z.number().int().min(1).default(100),
+      maxConcurrent: z.number().int().min(1).max(64).default(2),
+      perUserConcurrent: z.number().int().min(1).max(64).default(1),
+      requestsPerMinute: z.number().int().min(1).max(10_000).default(20),
+      publicRequestsPerMinute: z.number().int().min(1).max(10_000).default(4),
+      publicRequestsPerDay: z.number().int().min(1).max(1_000_000).default(100),
+      /** Public mode: requests per minute from all public users together (fresh keys are free). */
+      publicTotalRequestsPerMinute: z.number().int().min(1).max(10_000).default(20),
+      /** Public mode: generations at once from all public users together. */
+      publicMaxConcurrent: z.number().int().min(1).max(64).default(1),
       /** Absolute limit for one request, whatever the engine is doing. */
-      requestTimeoutSec: z.number().int().min(5).default(DEFAULT_REQUEST_TIMEOUT_SEC),
+      requestTimeoutSec: z.number().int().min(5).max(86_400).default(DEFAULT_REQUEST_TIMEOUT_SEC),
       /** Abort when text was streaming and then nothing arrives for this long. */
-      inactivityTimeoutSec: z.number().int().min(5).default(120),
+      inactivityTimeoutSec: z.number().int().min(5).max(86_400).default(120),
       /** Status heartbeat to the client while a request is active. */
       heartbeatSec: z.number().int().min(2).max(60).default(10),
-      maxRequestBytes: z.number().int().min(1000).default(400_000),
-      maxMessages: z.number().int().min(1).default(200),
-      maxResponseChars: z.number().int().min(100).default(200_000),
+      /** Above the transport's 1 MB reassembly limit nothing larger could arrive anyway. */
+      maxRequestBytes: z.number().int().min(1000).max(1_000_000).default(400_000),
+      maxMessages: z.number().int().min(1).max(10_000).default(200),
+      maxResponseChars: z.number().int().min(100).max(10_000_000).default(200_000),
       /** Generation budget (reasoning + answer): cap for max_tokens, and its default. */
-      maxTokens: z.number().int().min(1).default(DEFAULT_MAX_TOKENS),
+      maxTokens: z.number().int().min(1).max(1_000_000).default(DEFAULT_MAX_TOKENS),
       /** Total size of the client's system instructions. */
-      maxSystemPromptChars: z.number().int().min(0).default(32_000),
+      maxSystemPromptChars: z.number().int().min(0).max(1_000_000).default(32_000),
       /** Largest JSON schema a client may request output in (0 disables structured output). */
-      maxSchemaChars: z.number().int().min(0).default(16_000),
+      maxSchemaChars: z.number().int().min(0).max(1_000_000).default(16_000),
     })
     .prefault({}),
   monitoring: z
@@ -95,7 +102,7 @@ export const ConfigSchema = z.object({
     .object({
       batchMs: z.number().int().min(50).max(5000).default(250),
       maxBatchChars: z.number().int().min(100).max(16_000).default(4000),
-      resumeBufferSec: z.number().int().min(10).default(180),
+      resumeBufferSec: z.number().int().min(10).max(3600).default(180),
     })
     .prefault({}),
 });

@@ -86,6 +86,8 @@ User, model and access changes apply to a running worker within about 2 seconds.
   "requestsPerMinute": 20,       // per authorized user
   "publicRequestsPerMinute": 4,  // per public user
   "publicRequestsPerDay": 100,
+  "publicTotalRequestsPerMinute": 20, // all public users together
+  "publicMaxConcurrent": 1,      // generations at once, all public users together
   "requestTimeoutSec": 1800,     // absolute limit per request
   "inactivityTimeoutSec": 120,   // no new text, once text has started
   "heartbeatSec": 10,

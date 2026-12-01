@@ -40,6 +40,8 @@ export class RateLimiter {
 export class DailyQuota {
   #day = "";
   readonly #counts = new Map<string, number>();
+  /** Keys tracked per day. Beyond this, new keys are refused until tomorrow (fresh keys are free). */
+  constructor(private readonly maxKeys = 50_000) {}
   take(key: string, limit: number, now = new Date()): boolean {
     const day = now.toISOString().slice(0, 10);
     if (day !== this.#day) {
@@ -48,6 +50,7 @@ export class DailyQuota {
     }
     const n = this.#counts.get(key) ?? 0;
     if (n >= limit) return false;
+    if (n === 0 && this.#counts.size >= this.maxKeys) return false;
     this.#counts.set(key, n + 1);
     return true;
   }
@@ -69,11 +72,29 @@ export function newInviteToken(): string {
   return randomBytes(18).toString("base64url"); // 144 bits
 }
 
+/**
+ * Names chosen by other people end up in the owner's terminal and pages:
+ * drop control characters (C0, C1, which includes terminal escapes) and
+ * bidirectional overrides that could make one name look like another.
+ */
+export function cleanLabel(s: string | undefined): string | undefined {
+  return s?.replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim().slice(0, 64) || undefined;
+}
+
+/** True if `token` matches a live invite. Doesn't change anything. */
+export function hasInvite(cfg: Config, token: string, now = Date.now()): boolean {
+  const h = Buffer.from(hashToken(token), "hex");
+  return cfg.access.invites.some((i) => {
+    const b = Buffer.from(i.hash, "hex");
+    return i.expiresAt > now && b.length === h.length && timingSafeEqual(b, h);
+  });
+}
+
 /** Create a single-use invite. Returns the plaintext token (shown once). */
 export function createInvite(cfg: Config, ttlSec: number, label?: string, now = Date.now()): string {
   const token = newInviteToken();
   cfg.access.invites = cfg.access.invites.filter((i) => i.expiresAt > now);
-  cfg.access.invites.push({ hash: hashToken(token), expiresAt: now + ttlSec * 1000, label, createdAt: now });
+  cfg.access.invites.push({ hash: hashToken(token), expiresAt: now + ttlSec * 1000, label: cleanLabel(label), createdAt: now });
   return token;
 }
 
@@ -98,7 +119,7 @@ export function redeemInvite(cfg: Config, token: string, pubkey: string, label?:
 export function addUser(cfg: Config, pubkey: string, label?: string, now = Date.now()): void {
   cfg.access.pending = cfg.access.pending.filter((p) => p.pubkey !== pubkey);
   if (!cfg.access.users.some((u) => u.pubkey === pubkey)) {
-    cfg.access.users.push({ pubkey, label: label?.slice(0, 64), addedAt: now });
+    cfg.access.users.push({ pubkey, label: cleanLabel(label), addedAt: now });
   }
 }
 
@@ -115,6 +136,6 @@ export const MAX_PENDING = 50;
 export function addPending(cfg: Config, pubkey: string, label?: string, now = Date.now()): boolean {
   if (cfg.access.pending.some((p) => p.pubkey === pubkey)) return false;
   if (cfg.access.pending.length >= MAX_PENDING) cfg.access.pending.shift();
-  cfg.access.pending.push({ pubkey, label: label?.replace(/[\u0000-\u001f]/g, "").slice(0, 64), requestedAt: now });
+  cfg.access.pending.push({ pubkey, label: cleanLabel(label), requestedAt: now });
   return true;
 }

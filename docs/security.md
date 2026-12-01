@@ -33,8 +33,9 @@ The gateway is an inference gateway, not a proxy:
 * With no admins, the admin protocol is off. Strangers and chat users get `unauthorized`, with the same rate limits as other refused requests.
 * An admin can change users, invites, models, limits, monitoring and relays, stop requests, and restart the worker. Treat an admin key like the worker's own config file.
 * An admin can't change the engine URL, the API key, the worker key, or anything outside the config; there is no shell, file or model-management operation.
-* Every change is validated against the config schema and logged.
-* A leaked admin key is removed with `relayllm admin remove`. The worker key and users' pairings are unaffected.
+* Every change is validated against the config schema, which also caps every limit, and logged. Changes to the chat page URL and the relays are logged at WARN with the old and new values.
+* Relays added remotely must be public `wss://` addresses, so an admin key can't make the worker send requests to hosts on its own network. The chat page URL must be a plain public `https://` address.
+* A leaked admin key is removed with `relayllm admin remove`. The worker key and users' pairings are unaffected, but the admin's changes stay: the command lists what to check (chat page URL, relays, access mode, users added since), and `--revoke-invites` cancels every unused invite.
 * The admin page uses the browser's chat identity. With a device identity, anyone who can use that browser profile can also administer the worker; prefer a password identity, or a separate browser profile, for an admin key.
 
 ## Metrics
@@ -69,7 +70,7 @@ Relays cannot see prompts, responses, model names, your identity, or the worker'
 * **Worker key:** stored in the macOS Keychain, or in an owner-only `0600` file under `~/.relayllm/secrets` (Linux, or by choice). It is never logged or published. Rotating it (`relayllm identity rotate`) changes the npub, so every device must be paired again; the old key is deleted.
 * **Provider API key:** stored in the same secret store and sent only to the configured loopback endpoint.
 * **Browser identity:** new identities are created without a password. The key is encrypted with a non-extractable AES-256-GCM key that the browser generates and keeps in IndexedDB, and it unlocks automatically. Identities created before this keep their NIP-49 `ncryptsec` (scrypt with N=2^16, then XChaCha20-Poly1305) under a password. NIP-07 users keep the key in their extension. Private keys never appear in URLs.
-* **Opening a pairing link** adds that worker and redeems its invite without asking, and its details can't be edited on the way. A link from someone else can therefore add a worker you don't control; only open links from the worker's owner.
+* **Opening a pairing link** for your first worker, or for one you already have, applies it without asking. A link to a *new* worker when you already have one opens the "Add a worker" dialog first, since it could be a look-alike of a worker you use. A link never renames a known worker or removes its relays; it can only add relays. Relays in a link must be `wss://` (plain `ws://` is accepted only while the page runs on localhost). Only open links from the worker's owner.
 * **Pairing links** contain only the worker npub, relays, display name, and an optional single-use invite. The invite is in the URL fragment, so it isn't sent to the static host. It expires (7 days by default) and only a SHA-256 hash is stored on the worker.
 
 ## Browser storage threat model
@@ -87,10 +88,11 @@ Markdown is rendered without raw HTML. Links are sanitized and open with `noopen
 ## Residual risks and limitations
 
 * **Unauthorized traffic still costs work.** Anyone can send events tagged to the worker. Each costs one signature check, one ECDH, and one decryption before authorization. Relays' own rate limits are the main defense against floods.
-* **Access requests can be spammed.** The pending list holds at most 50 entries, and new requests push out the oldest. Prefer invite links.
-* **The replay cache is bounded** at 100k ids. A flood large enough to evict ids within the 4.5-minute window could re-enable replay of an evicted request. The `chat.start` id de-duplication still prevents running a duplicate concurrent stream.
+* **Access requests can be spammed.** The pending list holds at most 50 entries, and new requests push out the oldest. Prefer invite links: a request with a valid invite is checked before the budget strangers share, so a flood can't make invitations fail.
+* **The replay cache is bounded** at 100k ids per table. Users' and admins' ids are kept in a table strangers can't fill, so a flood from throwaway keys can't evict them and re-open a replay.
+* **Multi-event messages** are reassembled only from users and admins (in public mode, from anyone), with at most 128 messages and 16 MB held across all senders. The browser reassembles only its worker's messages.
 * **Clock skew** beyond about 90 s makes the worker silently drop requests.
-* **Public mode** lets anyone use your GPU within the configured quotas. Only enable it deliberately.
+* **Public mode** lets anyone use your GPU within the configured quotas. Per-user quotas mean little because new keys are free, so public users together are also limited (`publicTotalRequestsPerMinute`, `publicMaxConcurrent`, and a cap on how many keys the daily quota tracks). Only enable it deliberately.
 * **The relay operator** can drop, delay, or reorder events (denial of service). They cannot forge or read them.
 * **Forward secrecy:** NIP-44 has none. If an attacker records relay traffic and the worker key leaks later, they can decrypt the requests sent to the worker. Requests include the conversation context, so that typically means earlier answers too. Responses alone are encrypted to short-lived session keys. Rotate the worker key if you suspect a compromise.
 * This code has not had an independent security audit.

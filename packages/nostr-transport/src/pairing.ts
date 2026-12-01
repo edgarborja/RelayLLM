@@ -59,6 +59,25 @@ export function normalizeRelayUrl(input: string): string | null {
   return s;
 }
 
+/**
+ * True for loopback, private-network, link-local and local-only names. Pass a
+ * hostname from `new URL()`, which normalizes IPv4 forms like 0x7f.1 to dotted
+ * decimal. A public name that resolves to a private address is not detected.
+ */
+export function isPrivateHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/\.$/, "");
+  if (/^\[.*\]$/.test(h)) {
+    const v6 = h.slice(1, -1);
+    return v6 === "::" || v6 === "::1" || v6.startsWith("::ffff:") || /^f[cd]/.test(v6) || /^fe[89ab]/.test(v6);
+  }
+  const v4 = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  }
+  return !h.includes(".") || /\.(localhost|local|internal|lan|home\.arpa)$/.test(h);
+}
+
 export function buildPairingUrl(clientUrl: string, info: PairingInfo): string {
   const u = new URL(clientUrl);
   u.searchParams.set("worker", hexToNpub(info.workerPubkey));
@@ -69,8 +88,14 @@ export function buildPairingUrl(clientUrl: string, info: PairingInfo): string {
   return u.toString();
 }
 
-/** Parse untrusted pairing parameters. Returns null if no valid worker key. */
-export function parsePairingUrl(url: string | URL): PairingInfo | null {
+/**
+ * Parse untrusted pairing parameters. Returns null if no valid worker key.
+ *
+ * Relays must be wss:// unless `allowInsecureRelays` (local development):
+ * a plain ws:// URL makes the browser send an HTTP GET to any host and path,
+ * including ones on the user's own network.
+ */
+export function parsePairingUrl(url: string | URL, opts: { allowInsecureRelays?: boolean } = {}): PairingInfo | null {
   let u: URL;
   try {
     u = typeof url === "string" ? new URL(url) : url;
@@ -85,7 +110,7 @@ export function parsePairingUrl(url: string | URL): PairingInfo | null {
   if (!workerPubkey) return null;
   const relays = [...u.searchParams.getAll("relay"), ...hashParams.getAll("relay")]
     .map(normalizeRelayUrl)
-    .filter((r): r is string => !!r);
+    .filter((r): r is string => !!r && (opts.allowInsecureRelays || r.startsWith("wss://")));
   const name = get("name")?.replace(/[\u0000-\u001f]/g, "").slice(0, 64) || undefined;
   const inviteRaw = hashParams.get("invite") ?? u.searchParams.get("invite");
   const invite = inviteRaw && /^[A-Za-z0-9_-]{16,128}$/.test(inviteRaw) ? inviteRaw : undefined;

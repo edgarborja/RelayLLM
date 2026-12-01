@@ -97,6 +97,10 @@ export interface ReassemblerLimits {
   maxTotalBytes: number;
   timeoutMs: number;
   maxPendingPerSender: number;
+  /** Messages being reassembled, across all senders. */
+  maxPending: number;
+  /** Bytes held for unfinished messages, across all senders. */
+  maxPendingBytes: number;
 }
 
 export const DEFAULT_REASSEMBLER_LIMITS: ReassemblerLimits = {
@@ -104,6 +108,8 @@ export const DEFAULT_REASSEMBLER_LIMITS: ReassemblerLimits = {
   maxTotalBytes: 1_000_000,
   timeoutMs: 60_000,
   maxPendingPerSender: 4,
+  maxPending: 128,
+  maxPendingBytes: 16_000_000,
 };
 
 export type ReassembleResult =
@@ -114,6 +120,8 @@ export type ReassembleResult =
 export class Reassembler {
   readonly #pending = new Map<string, Pending>();
   readonly #limits: ReassemblerLimits;
+  /** Total data held in #pending. */
+  #bytes = 0;
 
   constructor(limits: Partial<ReassemblerLimits> = {}) {
     this.#limits = { ...DEFAULT_REASSEMBLER_LIMITS, ...limits };
@@ -128,6 +136,10 @@ export class Reassembler {
       let count = 0;
       for (const v of this.#pending.values()) if (v.sender === sender) count++;
       if (count >= this.#limits.maxPendingPerSender) return { status: "rejected", reason: "too many pending" };
+      // Fresh keys are free, so the per-sender cap alone doesn't bound memory.
+      if (this.#pending.size >= this.#limits.maxPending || this.#bytes >= this.#limits.maxPendingBytes) {
+        return { status: "rejected", reason: "reassembly table full" };
+      }
       p = {
         sender,
         n: frag.n,
@@ -140,29 +152,42 @@ export class Reassembler {
       this.#pending.set(key, p);
     }
     if (frag.n !== p.n || frag.sha256 !== p.sha256) {
-      this.#pending.delete(key);
+      this.#drop(key, p);
       return { status: "rejected", reason: "inconsistent fragments" };
     }
     if (p.parts[frag.i] !== undefined) return { status: "partial" }; // duplicate
-    p.bytes += frag.data.length;
-    if (p.bytes > this.#limits.maxTotalBytes) {
-      this.#pending.delete(key);
+    if (p.bytes + frag.data.length > this.#limits.maxTotalBytes) {
+      this.#drop(key, p);
       return { status: "rejected", reason: "message too large" };
     }
+    if (this.#bytes + frag.data.length > this.#limits.maxPendingBytes) {
+      this.#drop(key, p);
+      return { status: "rejected", reason: "reassembly table full" };
+    }
+    p.bytes += frag.data.length;
+    this.#bytes += frag.data.length;
     p.parts[frag.i] = frag.data;
     p.received++;
     if (p.received < p.n) return { status: "partial" };
-    this.#pending.delete(key);
+    this.#drop(key, p);
     const text = p.parts.join("");
     if (sha256Hex(text) !== p.sha256) return { status: "rejected", reason: "integrity check failed" };
     return { status: "complete", text };
   }
 
+  #drop(key: string, p: Pending): void {
+    if (this.#pending.delete(key)) this.#bytes -= p.bytes;
+  }
+
   #expire(now: number): void {
-    for (const [k, p] of this.#pending) if (p.deadline < now) this.#pending.delete(k);
+    for (const [k, p] of this.#pending) if (p.deadline < now) this.#drop(k, p);
   }
 
   get pendingCount(): number {
     return this.#pending.size;
+  }
+
+  get pendingBytes(): number {
+    return this.#bytes;
   }
 }

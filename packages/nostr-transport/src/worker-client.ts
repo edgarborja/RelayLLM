@@ -190,6 +190,9 @@ export class WorkerClient {
       pool: opts.pool,
       signer: this.#o.identity,
       receivers: [this.#o.session],
+      // Anyone can address our session key; only the worker's fragments are worth holding.
+      acceptFragmentsFrom: (sender) => sender === this.#o.workerPubkey,
+      isKnownSender: (sender) => sender === this.#o.workerPubkey,
       onMessage: (m) => {
         if (m.sender !== this.#o.workerPubkey) return; // only our worker
         const parsed = parseWorkerMessage(m.payload);

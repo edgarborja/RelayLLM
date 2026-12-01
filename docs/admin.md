@@ -9,13 +9,13 @@ An admin is an npub the owner promotes **on the worker machine**:
 ```
 relayllm admin add npub1… [--label NAME]
 relayllm admin                 # list admins, and print the admin page URL
-relayllm admin remove npub1…
+relayllm admin remove npub1… [--revoke-invites]
 ```
 
 * With no admins configured, remote administration is off.
 * Admins can only be added with the CLI. The admin page can remove admins, including yourself, but can't add any, so a stolen admin key can't appoint more admins.
 * Being an admin and being a chat user are separate. An admin needn't be on the chat allowlist, and chat users get `unauthorized` for every admin request.
-* The worker's own key (nsec) never leaves the Keychain. A leaked admin key can be removed with `relayllm admin remove`: nobody needs to re-pair, and the key can't pose as the worker or decrypt earlier chats.
+* The worker's own key (nsec) never leaves the Keychain. A leaked admin key can be removed with `relayllm admin remove`: nobody needs to re-pair, and the key can't pose as the worker or decrypt earlier chats. Its changes stay in place, so the command lists what to check (chat page URL, relays, access mode, users added since), and `--revoke-invites` cancels every unused invite.
 
 ## Getting there
 
@@ -41,6 +41,11 @@ The admin page uses the same identity as the chat in that browser. A device iden
 **Relay changes:**
 * They are saved and apply at the next restart; the Overview tab says when a restart is pending.
 * A relay list is refused unless it keeps at least one relay that is connected right now.
+* New relays must be public `wss://` addresses; relays already configured are kept as they are. Add a local or `ws://` relay with the CLI.
+
+**Chat page URL:** a plain public `https://` address, without a user name, `?` or `#`. Invite links point there, so changes are logged at WARN with the old and new URL.
+
+**Limits** have upper bounds (for example 24 hours for time limits), the same as in the config file.
 
 **Never remote** (CLI only, on the machine): the engine kind and URL, `allowRemoteEndpoint`, the engine API key, the worker key (rotate/import), key storage, and anything involving the shell, files, or downloading, loading or unloading models.
 

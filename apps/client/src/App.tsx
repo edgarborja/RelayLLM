@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { parsePairingUrl, type ChatHandle, type PairingInfo } from "@relayllm/nostr-transport";
+import type { ChatHandle, PairingInfo } from "@relayllm/nostr-transport";
 import { newId } from "@relayllm/protocol";
 import { ChatView } from "./components/ChatView.tsx";
 import { ContextIndicator } from "./components/ContextIndicator.tsx";
-import { AddWorkerDialog, DEFAULT_RELAYS, SettingsDialog, type ThemePref } from "./components/Dialogs.tsx";
+import { AddWorkerDialog, DEFAULT_RELAYS, pairingFromLink, SettingsDialog, type ThemePref } from "./components/Dialogs.tsx";
 import { Onboarding } from "./components/Onboarding.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { ReasoningSelector } from "./components/Reasoning.tsx";
@@ -11,6 +11,7 @@ import { PromptLibraryDialog, SystemPromptDialog, SystemPromptEditor } from "./c
 import { ConnectionManager, type ConnectionState } from "./lib/connection.ts";
 import { buildContext, titleFrom } from "./lib/context.ts";
 import { LocalDB, type ChatMessageRecord, type Conversation, type WorkerProfile } from "./lib/db.ts";
+import { mergeWorker } from "./lib/workers.ts";
 import { describeFailure, effectiveReasoning, type LiveGeneration, type ReasoningPref } from "./lib/generation.ts";
 import { forgetIdentity, loadStoredIdentity, type UnlockedIdentity } from "./lib/identity.ts";
 import { autoName, DEFAULT_MAX_PROMPT_CHARS, describePrompt, MAX_LIBRARY, rememberPrompt, sortLibrary, type SavedPrompt } from "./lib/prompts.ts";
@@ -45,7 +46,7 @@ function loadPrefs(): Prefs {
 
 /** Read pairing params once, then strip them from the address bar/history. */
 function takePairingFromUrl(): PairingInfo | null {
-  const info = parsePairingUrl(location.href);
+  const info = pairingFromLink(location.href);
   if (location.search || location.hash) history.replaceState(null, "", location.pathname);
   return info;
 }
@@ -485,9 +486,9 @@ function Main({
 
   // ---------------- workers
 
-  const addWorker = async (profile: WorkerProfile, invite?: string) => {
+  const addWorker = async (profile: WorkerProfile, invite?: string, fromLink = false) => {
     const existing = workers.find((w) => w.id === profile.id);
-    const merged = existing ? { ...existing, name: profile.name || existing.name, relays: profile.relays } : profile;
+    const merged = existing ? mergeWorker(existing, profile, fromLink) : profile;
     await db.saveWorker(merged);
     setWorkers((ws) => [...ws.filter((w) => w.id !== merged.id), merged]);
     setActiveWorkerId(merged.id);
@@ -508,13 +509,17 @@ function Main({
     }
   };
 
-  // A pairing link is applied as it is, without questions, and opens a new chat.
+  // A pairing link opens a new chat with its worker, without questions, when
+  // that worker is already known or is the first one. A link to another,
+  // unknown worker asks first: it could be a look-alike of one you use.
   const applied = useRef(false);
+  const [confirmLink, setConfirmLink] = useState(false);
   useEffect(() => {
     if (!loaded || !pairing || applied.current) return;
     applied.current = true;
     const p = pairing;
-    void addWorker({ id: p.workerPubkey, name: p.name || "My worker", relays: p.relays.length ? p.relays : DEFAULT_RELAYS, addedAt: Date.now() }, p.invite);
+    if (workers.length && !workers.some((w) => w.id === p.workerPubkey)) return setConfirmLink(true);
+    void addWorker({ id: p.workerPubkey, name: p.name || "My worker", relays: p.relays.length ? p.relays : DEFAULT_RELAYS, addedAt: Date.now() }, p.invite, true);
   }, [loaded, pairing]);
 
   const selectConversation = (id: string) => {
@@ -631,6 +636,20 @@ function Main({
         <AddWorkerDialog
           onAdd={(p, invite) => void addWorker(p, invite)}
           onClose={() => setShowAdd(false)}
+        />
+      )}
+      {confirmLink && pairing && (
+        <AddWorkerDialog
+          initial={pairing}
+          fromLink
+          onAdd={(p, invite) => {
+            setConfirmLink(false);
+            void addWorker(p, invite);
+          }}
+          onClose={() => {
+            setConfirmLink(false);
+            setPairing(null);
+          }}
         />
       )}
       {showSettings && (

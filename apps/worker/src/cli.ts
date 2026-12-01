@@ -20,7 +20,7 @@ import {
   type ReasoningMode,
   type SystemPromptStyle,
 } from "@relayllm/provider-adapters";
-import { addUser, createInvite, removeUser } from "./access.ts";
+import { addUser, cleanLabel, createInvite, removeUser } from "./access.ts";
 import {
   configExists,
   configPath,
@@ -78,7 +78,9 @@ Remote administration (admin page)
   relayllm admin                      List admins
   relayllm admin add <npub> [--label NAME]
                                       Let this npub manage the worker from the admin page
-  relayllm admin remove <npub>
+  relayllm admin remove <npub> [--revoke-invites]
+                                      Lists what that admin could have changed;
+                                      --revoke-invites also cancels every unused invite
 
 Configuration
   relayllm relays [add|remove <url>]  List or change Nostr relays
@@ -192,9 +194,13 @@ function parseNsec(input: string): Uint8Array {
   return d.data;
 }
 
+/** A stored name, made safe to print to a terminal. */
+const shown = (label?: string) => (cleanLabel(label) ? `  ${cleanLabel(label)}` : "");
+
 function userLabel(cfg: Config, pubkey: string): string {
   const u = cfg.access.users.find((x) => x.pubkey === pubkey) ?? cfg.access.pending.find((x) => x.pubkey === pubkey);
-  return u?.label ? ` (${u.label})` : "";
+  const label = cleanLabel(u?.label);
+  return label ? ` (${label})` : "";
 }
 
 // ------------------------------------------------------------------ init
@@ -585,10 +591,10 @@ async function cmdUsers(args: string[]): Promise<void> {
     const cfg = loadConfig(home);
     out(`Access mode: ${cfg.access.mode}`);
     out(`Authorized users (${cfg.access.users.length}):`);
-    for (const u of cfg.access.users) out(`  ${hexToNpub(u.pubkey)}${u.label ? `  ${u.label}` : ""}`);
+    for (const u of cfg.access.users) out(`  ${hexToNpub(u.pubkey)}${shown(u.label)}`);
     if (cfg.access.pending.length) {
       out(`Pending requests (${cfg.access.pending.length}):`);
-      for (const p of cfg.access.pending) out(`  ${hexToNpub(p.pubkey)}${p.label ? `  "${p.label}"` : ""}  ${new Date(p.requestedAt).toLocaleString()}`);
+      for (const p of cfg.access.pending) out(`  ${hexToNpub(p.pubkey)}${cleanLabel(p.label) ? `  "${cleanLabel(p.label)}"` : ""}  ${new Date(p.requestedAt).toLocaleString()}`);
       out('Approve with "relayllm users approve <npub>".');
     }
     const live = cfg.access.invites.filter((i) => i.expiresAt > Date.now());
@@ -611,13 +617,13 @@ async function cmdUsers(args: string[]): Promise<void> {
 }
 
 async function cmdAdmin(args: string[]): Promise<void> {
-  const { values, positionals } = parseArgs({ args, options: { label: { type: "string" } }, allowPositionals: true });
+  const { values, positionals } = parseArgs({ args, options: { label: { type: "string" }, "revoke-invites": { type: "boolean" } }, allowPositionals: true });
   const [sub, npub] = positionals;
   if (!sub || sub === "list") {
     const cfg = loadConfig(home);
     if (!cfg.access.admins.length) out("No admins. Remote administration is off until you add one.");
     else out(`Admins (${cfg.access.admins.length}):`);
-    for (const a of cfg.access.admins) out(`  ${hexToNpub(a.pubkey)}${a.label ? `  ${a.label}` : ""}`);
+    for (const a of cfg.access.admins) out(`  ${hexToNpub(a.pubkey)}${shown(a.label)}`);
     if (cfg.clientUrl) out(`\nAdmin page: ${new URL("admin/", cfg.clientUrl).href}`);
     return;
   }
@@ -628,18 +634,37 @@ async function cmdAdmin(args: string[]): Promise<void> {
     updateConfig((c) => {
       const label = values.label ?? c.access.users.find((u) => u.pubkey === hex)?.label;
       const existing = c.access.admins.find((a) => a.pubkey === hex);
-      if (existing) existing.label = label?.slice(0, 64);
-      else c.access.admins.push({ pubkey: hex, label: label?.slice(0, 64), addedAt: Date.now() });
+      if (existing) existing.label = cleanLabel(label);
+      else c.access.admins.push({ pubkey: hex, label: cleanLabel(label), addedAt: Date.now() });
     }, home);
     out(`${npub} can now manage this worker from the admin page. A running worker picks this up within a few seconds.`);
     out("Anyone holding that npub's secret key can change users, invites, models, limits and relays, and restart the worker.");
   } else if (sub === "remove") {
-    let removed = false;
-    updateConfig((c) => {
-      removed = c.access.admins.some((a) => a.pubkey === hex);
+    let removed: Config["access"]["admins"][number] | undefined;
+    let revoked = 0;
+    const cfg = updateConfig((c) => {
+      removed = c.access.admins.find((a) => a.pubkey === hex);
       c.access.admins = c.access.admins.filter((a) => a.pubkey !== hex);
+      if (values["revoke-invites"]) {
+        revoked = c.access.invites.length;
+        c.access.invites = [];
+      }
     }, home);
-    out(removed ? `${npub} is no longer an admin.` : "That npub was not an admin.");
+    if (!removed) out("That npub was not an admin.");
+    else {
+      out(`${npub} is no longer an admin.`);
+      // Changes an admin made stay in place: show what to check if the key was stolen.
+      out("\nIf that key may have been stolen, check what it could have changed:");
+      out(`  Chat page URL (invite links point here): ${cfg.clientUrl || "(none)"}`);
+      out(`  Relays: ${cfg.relays.join(" ")}`);
+      out(`  Access mode: ${cfg.access.mode}`);
+      const since = cfg.access.users.filter((u) => u.addedAt >= removed!.addedAt);
+      out(`  Users added since they became admin: ${since.length}`);
+      for (const u of since) out(`    ${hexToNpub(u.pubkey)}${shown(u.label)}  ${new Date(u.addedAt).toLocaleString()}`);
+      const live = cfg.access.invites.filter((i) => i.expiresAt > Date.now());
+      if (values["revoke-invites"]) out(`  Invites revoked: ${revoked}`);
+      else out(`  Unused invites: ${live.length}${live.length ? '  (cancel them all with "relayllm admin remove <npub> --revoke-invites")' : ""}`);
+    }
   } else fail(`unknown subcommand "${sub}"`);
 }
 

@@ -11,9 +11,10 @@ import type { RunRequest } from "./types.ts";
 
 const HELP = `relayllm-api: call a RelayLLM worker from scripts
 
-  relayllm-api pair '<pairing link>' [--label NAME]
+  relayllm-api pair '<pairing link>' [--label NAME] [--allow-ws]
                                   Create this machine's API identity and request access.
                                   Get the link from the worker: relayllm pair --invite
+                                  --allow-ws keeps unencrypted ws:// relays (local testing)
   relayllm-api status             Show the worker, its models and this identity
   relayllm-api run [TEXT]         Run one request (TEXT or stdin); prints one JSON result
   relayllm-api batch FILE...      Run many, one by one; prints one JSON result per line
@@ -43,6 +44,7 @@ const { values, positionals } = (() => {
         help: { type: "boolean", short: "h" },
         profile: { type: "string", default: "default" },
         label: { type: "string" },
+        "allow-ws": { type: "boolean" },
         system: { type: "string" },
         schema: { type: "string" },
         model: { type: "string" },
@@ -105,7 +107,8 @@ function interruptible(): AbortSignal {
 
 async function pair(linkText: string | undefined): Promise<number> {
   if (!linkText) throw usage("Give the pairing link in quotes: relayllm-api pair '<link>'");
-  const info = parsePairingUrl(linkText);
+  // A link's ws:// relay would be a plain HTTP request to any address it names.
+  const info = parsePairingUrl(linkText, { allowInsecureRelays: values["allow-ws"] });
   if (!info) throw usage("That is not a pairing link.");
   const target = checkTarget(info.workerPubkey, info.relays);
   const worker = hexToNpub(target.workerPubkey);

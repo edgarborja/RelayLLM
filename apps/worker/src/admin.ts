@@ -1,8 +1,8 @@
 import { z } from "zod";
 import type { AdminOp } from "@relayllm/protocol";
-import { buildPairingUrl, hexToNpub, normalizeRelayUrl, npubToHex, type RelayStatus } from "@relayllm/nostr-transport";
+import { buildPairingUrl, hexToNpub, isPrivateHost, normalizeRelayUrl, npubToHex, type RelayStatus } from "@relayllm/nostr-transport";
 import { REASONING_MODES, type ProviderAdapter, type ProviderHealth } from "@relayllm/provider-adapters";
-import { addUser, createInvite, removeUser } from "./access.ts";
+import { addUser, cleanLabel, createInvite, removeUser } from "./access.ts";
 import { ConfigSchema, type Config } from "./config.ts";
 import { AdminError, type Gateway } from "./gateway.ts";
 import type { LogRing } from "./log.ts";
@@ -29,6 +29,8 @@ export interface AdminDeps {
   reconnectRelays: () => void;
   health: () => ProviderHealth;
   log: LogRing;
+  /** Record a change the owner should be able to find later (logged at WARN). */
+  audit?: (message: string, fields: Record<string, unknown>) => void;
   /** Restart the worker process; resolves once it is about to go away. */
   restart: () => Promise<{ how: string }>;
   now?: () => number;
@@ -36,7 +38,7 @@ export interface AdminDeps {
 
 const MAX_INVITE_DAYS = 30;
 const pubkeyArg = z.string().min(1).max(200);
-const labelArg = z.string().trim().max(64);
+const labelArg = z.string().max(200).transform((s) => cleanLabel(s) ?? "");
 const modelArg = z.string().min(1).max(256);
 
 /** Limits an admin may change, with the same bounds as the config file. */
@@ -46,6 +48,8 @@ const LIMIT_KEYS = [
   "requestsPerMinute",
   "publicRequestsPerMinute",
   "publicRequestsPerDay",
+  "publicTotalRequestsPerMinute",
+  "publicMaxConcurrent",
   "requestTimeoutSec",
   "inactivityTimeoutSec",
   "heartbeatSec",
@@ -77,7 +81,7 @@ const ARGS = {
   "models.setReasoning": z.object({ id: modelArg, mode: z.enum(REASONING_MODES).nullable() }),
   "limits.set": z.object({ values: z.partialRecord(z.enum(LIMIT_KEYS), z.number().int()) }),
   "monitoring.set": z.object({ host: z.boolean().optional(), intervalSec: z.number().int().optional(), engineMetrics: z.boolean().optional() }),
-  "worker.rename": z.object({ name: z.string().trim().min(1).max(64) }),
+  "worker.rename": z.object({ name: z.string().max(200).transform((s) => cleanLabel(s) ?? "").pipe(z.string().min(1)) }),
   "worker.setClientUrl": z.object({ url: z.string().max(500) }),
   "relays.set": z.object({ relays: z.array(z.string().max(300)).min(1).max(10) }),
   "relays.reconnect": z.object({}),
@@ -97,6 +101,23 @@ function hexOf(s: string): string {
 }
 
 const inviteId = (hash: string) => hash.slice(0, 16);
+
+/**
+ * The chat page URL that invite links point to. Only a plain https:// address:
+ * no credentials, query or fragment (the link adds its own), no local hosts.
+ */
+function clientUrlOf(input: string): string {
+  let u: URL;
+  try {
+    u = new URL(input.trim());
+  } catch {
+    throw bad("That isn't a valid URL.");
+  }
+  if (u.protocol !== "https:") throw bad("The chat page URL must start with https://.");
+  if (u.username || u.password || u.search || u.hash) throw bad("The chat page URL can't contain a user name, password, ? or #.");
+  if (isPrivateHost(u.hostname)) throw bad("The chat page URL must be a public address.");
+  return u.href;
+}
 
 /** Re-validate a changed config so an admin can't write anything the file couldn't hold. */
 function checked(cfg: Config): void {
@@ -336,23 +357,38 @@ export function createAdmin(d: AdminDeps): (op: AdminOp, rawArgs: Record<string,
     },
 
     "worker.setClientUrl": (a) => {
-      if (a.url && !/^https:\/\/[^\s]+$/.test(a.url)) throw bad("The chat page URL must start with https://.");
+      const url = a.url ? clientUrlOf(a.url) : "";
+      const before = d.getConfig().clientUrl;
       change((c) => {
-        c.clientUrl = a.url;
+        c.clientUrl = url;
       });
+      // Invite links point here, so a change is worth spotting in the log.
+      if (url !== before) d.audit?.("chat page URL changed by admin", { from: before || "(none)", to: url || "(none)" });
       return {};
     },
 
     "relays.set": (a) => {
       const relays = [...new Set(a.relays.map((r) => normalizeRelayUrl(r)))];
       if (relays.some((r) => !r)) throw bad("Every relay must be a wss:// URL.");
+      // A relay URL is fetched by the worker, so a new one must be a public
+      // wss:// address: never plain ws:// (an HTTP GET to any path) or a host on
+      // this machine or its network. Relays already configured are kept as they are.
+      const configured = new Set(d.getConfig().relays.map((r) => normalizeRelayUrl(r) ?? r));
+      for (const r of relays as string[]) {
+        if (configured.has(r)) continue;
+        const u = new URL(r);
+        if (u.protocol !== "wss:") throw bad(`${r}: relays added remotely must use wss://.`);
+        if (isPrivateHost(u.hostname)) throw bad(`${r}: relays added remotely must be public addresses. Add local relays with the CLI.`);
+      }
       // Keep at least one relay that works right now, so the admin page can
       // still reach the worker after it restarts.
       const open = new Set(d.relayStatus().filter((s) => s.state === "open").map((s) => s.url));
       if (!relays.some((r) => open.has(r!))) throw bad("Keep at least one relay that is connected now, or you could lose contact with the worker.");
+      const before = d.getConfig().relays;
       change((c) => {
         c.relays = relays as string[];
       });
+      d.audit?.("relays changed by admin (applies on restart)", { from: before.join(" "), to: relays.join(" ") });
       return { restartNeeded: true };
     },
 

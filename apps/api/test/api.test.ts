@@ -234,7 +234,7 @@ describe("CLI", () => {
     const run = (...args: string[]) => exec(TSX, [CLI, ...args], { env: { ...process.env, RELAYLLM_API_HOME: home }, timeout: 15_000 });
     const token = createInvite(h.config, 60);
     const link = buildPairingUrl("https://client.example/", { workerPubkey: h.worker.pubkey, relays: [h.relay.url], name: "T", invite: token });
-    expect((await run("pair", link, "--label", "letters")).stderr).toContain("Paired as npub1");
+    expect((await run("pair", link, "--label", "letters", "--allow-ws")).stderr).toContain("Paired as npub1");
     expect(statSync(join(home, "default.json")).mode & 0o777).toBe(0o600);
     expect(h.config.access.users.at(-1)!.label).toBe("letters");
 

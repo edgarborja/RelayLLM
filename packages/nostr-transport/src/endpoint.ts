@@ -42,6 +42,8 @@ export interface EndpointOptions {
   onDrop?: (info: DropInfo) => void;
   /** Lets the owner reject senders before reassembling multi-event messages. */
   acceptFragmentsFrom?: (sender: string) => boolean;
+  /** Senders whose event ids strangers must not be able to evict from the replay cache. */
+  isKnownSender?: (sender: string) => boolean;
 }
 
 /**
@@ -93,7 +95,7 @@ export class NostrEndpoint {
       this.#opts.onDrop?.({ reason: e instanceof UnwrapError ? e.reason : "unwrap error" });
       return;
     }
-    const verdict = this.#replay.check(u.innerId, u.createdAt);
+    const verdict = this.#replay.check(u.innerId, u.createdAt, undefined, this.#opts.isKnownSender?.(u.sender) ?? false);
     if (verdict !== "ok") {
       this.#opts.onDrop?.({ reason: verdict, sender: u.sender });
       return;
