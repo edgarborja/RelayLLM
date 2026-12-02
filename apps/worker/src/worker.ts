@@ -85,16 +85,19 @@ export async function startWorker(opts: StartOptions = {}): Promise<RunningWorke
   const relays = cfg.relays.map(normalizeRelayUrl).filter((r): r is string => !!r);
   if (relays.length === 0) throw new Error("No valid relays configured");
 
-  let lastStatusLog = "";
+  // Logged when the set of connected relays changes, not on every retry of
+  // one that is down (that would be a line every few seconds).
+  let lastOpen = "";
   const pool = new RelayPool(relays, {
     authSigner: (t) => signer.signEvent(t),
     pingIntervalMs: opts.pingIntervalMs,
     onStatus: (st) => {
-      const summary = st.map((s) => `${s.url}=${s.state}`).join(" ");
-      if (summary !== lastStatusLog) {
-        lastStatusLog = summary;
-        log.info("relays", { status: summary });
-      }
+      const open = st.filter((s) => s.state === "open").map((s) => s.url).join(" ");
+      if (open === lastOpen) return;
+      const down = st.filter((s) => s.state !== "open").map((s) => (s.lastError ? `${s.url} (${s.lastError})` : s.url)).join(" ");
+      if (!open) log.warn("no relay connected: unreachable until one reconnects", { down });
+      else log.info("relays", { connected: open, down: down || "none" });
+      lastOpen = open;
     },
   });
 

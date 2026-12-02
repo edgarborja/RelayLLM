@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import * as nip44 from "nostr-tools/nip44";
 import {
+  RelayPool,
   DEFAULT_RELAYS,
   fragmentText,
   INNER_KIND,
@@ -271,5 +272,37 @@ describe("pairing URLs", () => {
     expect(parsePairingUrl(url)!.relays).toEqual(DEFAULT_RELAYS);
     // A subset is not the default set: it is spelled out.
     expect(buildPairingUrl("https://x/", { workerPubkey: worker.pubkey, relays: [DEFAULT_RELAYS[0]!] })).toContain("relay=");
+  });
+});
+
+describe("relay connection attempts", () => {
+  it("abandons an attempt that never opens or fails, and tries again", async () => {
+    const sockets: { closed: boolean }[] = [];
+    class HangingSocket {
+      onopen: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: (() => void) | null = null;
+      readonly s = { closed: false };
+      constructor() {
+        sockets.push(this.s);
+      }
+      send() {}
+      close() {
+        this.s.closed = true;
+      }
+    }
+    const pool = new RelayPool(["wss://hangs.example"], {
+      WebSocketImpl: HangingSocket as unknown as new (url: string) => WebSocket,
+      connectTimeoutMs: 100,
+      reconnectBaseMs: 10,
+      reconnectMaxMs: 20,
+    });
+    pool.connect();
+    await new Promise((r) => setTimeout(r, 400));
+    pool.close();
+    expect(sockets.length).toBeGreaterThan(2);
+    expect(sockets.slice(0, -1).every((s) => s.closed)).toBe(true);
+    expect(pool.status()[0]!.state).toBe("closed");
   });
 });

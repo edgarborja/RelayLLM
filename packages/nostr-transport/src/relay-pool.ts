@@ -41,6 +41,8 @@ export interface RelayPoolOptions {
   publishTimeoutMs?: number;
   /** Max events queued while no relay is connected. */
   maxQueue?: number;
+  /** Give up on a connection attempt that neither opens nor fails within this time. */
+  connectTimeoutMs?: number;
   /** Interval for liveness probes on idle connections (0 disables). */
   pingIntervalMs?: number;
   reconnectBaseMs?: number;
@@ -72,6 +74,7 @@ class RelayConnection {
   #attempt = 0;
   #reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   #pingTimer: ReturnType<typeof setInterval> | null = null;
+  #connectTimer: ReturnType<typeof setTimeout> | null = null;
   #lastMessageAt = 0;
   #pingOutstanding: { id: string; sentAt: number } | null = null;
   #pending = new Map<string, PendingPublish>();
@@ -96,7 +99,17 @@ class RelayConnection {
       return;
     }
     this.ws = ws;
+    // A socket can hang in CONNECTING indefinitely (e.g. after a network
+    // change or sleep) without firing error or close events.
+    this.#connectTimer = setTimeout(() => {
+      this.#connectTimer = null;
+      if (this.ws !== ws || this.state !== "connecting") return;
+      this.lastError = "connection attempt timed out";
+      this.dropConnection();
+    }, this.pool.opts.connectTimeoutMs);
     ws.onopen = () => {
+      if (this.#connectTimer) clearTimeout(this.#connectTimer);
+      this.#connectTimer = null;
       this.state = "open";
       this.#attempt = 0;
       this.#authed = false;
@@ -122,6 +135,8 @@ class RelayConnection {
   }
 
   #teardown(): void {
+    if (this.#connectTimer) clearTimeout(this.#connectTimer);
+    this.#connectTimer = null;
     this.ws = null;
     this.state = "closed";
     this.connectedSince = undefined;
@@ -189,6 +204,8 @@ class RelayConnection {
     const ws = this.ws;
     if (!ws) return;
     ws.onclose = null;
+    ws.onopen = null;
+    ws.onerror = null;
     ws.onmessage = null;
     try {
       ws.close();
@@ -354,6 +371,7 @@ export class RelayPool {
     if (!this.WebSocketImpl) throw new Error("No WebSocket implementation available");
     this.opts = {
       publishTimeoutMs: opts.publishTimeoutMs ?? 8000,
+      connectTimeoutMs: opts.connectTimeoutMs ?? 15_000,
       maxQueue: opts.maxQueue ?? 200,
       pingIntervalMs: opts.pingIntervalMs ?? 30_000,
       reconnectBaseMs: opts.reconnectBaseMs ?? 1000,
